@@ -81,11 +81,21 @@ final class MediaDownloader {
                         response = result.1
                     }
             }
-            if data == nil, let url = URL(string: item.url), let result = try? session.synchronousData(from: mediaRequest(for: url)) {
-                data = result.0
-                response = result.1
+            if data == nil, let url = URL(string: item.url) {
+                do {
+                    let result = try session.synchronousData(from: mediaRequest(for: url))
+                    data = result.0
+                    response = result.1
+                } catch {
+                    print("")
+                    ANSI.printRed("[!] Network error: \(error.localizedDescription)")
+                }
             }
-            guard let data else { continue }
+            guard let data else {
+                print("")
+                ANSI.printRed("[!] Skipping story: \(item.url)")
+                continue
+            }
             let ext: String
             if let http = response as? HTTPURLResponse,
                let ct = http.value(forHTTPHeaderField: "Content-Type"),
@@ -99,8 +109,13 @@ final class MediaDownloader {
             let filename = String(format: "story_%03d.%@", i + 1, ext)
             let destPath = (storiesPath as NSString).appendingPathComponent(filename)
             guard Self.validate(destinationPath: destPath) else { continue }
-            try? data.write(to: URL(fileURLWithPath: destPath))
-            downloadedCount += 1
+            do {
+                try data.write(to: URL(fileURLWithPath: destPath))
+                downloadedCount += 1
+            } catch {
+                print("")
+                ANSI.printRed("[!] Failed to write \(filename): \(error.localizedDescription)")
+            }
         }
         print("")
         print("[*] Downloaded \(downloadedCount)/\(total) stories to \(storiesPath)")
@@ -115,26 +130,45 @@ final class MediaDownloader {
     ///   - start: 1-based index of this highlight in the total list.
     ///   - end: Total number of highlights being downloaded.
     func downloadHighlights(group: String, name: String, start: Int, end: Int) {
-        guard let url = URL(string: group),
-              let (data, _) = try? session.synchronousData(from: url),
-              let html = String(data: data, encoding: .utf8)
-        else { return }
+        guard let url = URL(string: group) else {
+            ANSI.printRed("[!] Invalid highlight URL: \(group)")
+            return
+        }
+        guard let (data, _) = try? session.synchronousData(from: url) else {
+            ANSI.printRed("[!] Failed to fetch highlight page: \(group)")
+            return
+        }
+        guard let html = String(data: data, encoding: .utf8) else {
+            ANSI.printRed("[!] Failed to decode highlight page: \(group)")
+            return
+        }
 
         let highlightDir = (highlightsPath as NSString).appendingPathComponent(name)
-        try? FileManager.default.createDirectory(atPath: highlightDir, withIntermediateDirectories: true)
+        do {
+            try FileManager.default.createDirectory(atPath: highlightDir, withIntermediateDirectories: true)
+        } catch {
+            ANSI.printRed("[!] Failed to create directory \(highlightDir): \(error.localizedDescription)")
+            return
+        }
 
         let links = StoryParser.parseContent(html, apiBase: api)
         let total = links.count
         for (i, link) in links.enumerated() {
             print("\r[*] Downloading highlight \(start) of \(end) [\(i + 1)/\(total)]", terminator: "")
             fflush(stdout)
-            guard let mediaURL = URL(string: link),
-                  let (data, response) = try? session.synchronousData(from: mediaURL)
-            else { continue }
+            guard let mediaURL = URL(string: link) else { continue }
+            guard let (data, response) = try? session.synchronousData(from: mediaURL) else {
+                ANSI.printRed("\n[!] Failed to download: \(link)")
+                continue
+            }
             let filename = Self.filename(for: link, index: i, response: response)
             let destPath = (highlightDir as NSString).appendingPathComponent(filename)
             guard Self.validate(destinationPath: destPath) else { continue }
-            try? data.write(to: URL(fileURLWithPath: destPath))
+            do {
+                try data.write(to: URL(fileURLWithPath: destPath))
+            } catch {
+                ANSI.printRed("\n[!] Failed to write \(filename): \(error.localizedDescription)")
+            }
         }
         print("")
     }

@@ -98,7 +98,11 @@ struct Directories {
         let fm = FileManager.default
         func ensureDir(_ path: String) {
             if !fm.fileExists(atPath: path) {
-                try? fm.createDirectory(atPath: path, withIntermediateDirectories: true)
+                do {
+                    try fm.createDirectory(atPath: path, withIntermediateDirectories: true)
+                } catch {
+                    ANSI.printRed("[!] Failed to create directory \(path): \(error.localizedDescription)")
+                }
             }
         }
         ensureDir(rootPath)
@@ -112,7 +116,11 @@ struct Directories {
         let fm = FileManager.default
         let absPath = (storiesPath as NSString).standardizingPath
         guard let contents = try? fm.contentsOfDirectory(atPath: absPath), contents.isEmpty else { return }
-        try? fm.removeItem(atPath: absPath)
+        do {
+            try fm.removeItem(atPath: absPath)
+        } catch {
+            ANSI.printRed("[!] Failed to remove empty stories directory: \(error.localizedDescription)")
+        }
     }
 }
 
