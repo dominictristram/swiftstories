@@ -7,7 +7,6 @@
 
 import ArgumentParser
 import Foundation
-import SwiftSoup
 
 // MARK: - ANSI Colors
 
@@ -121,10 +120,6 @@ struct Directories {
 
 /// Encapsulates backend parsing and media download operations for one user.
 final class Content {
-    private struct ViewerSocketToken: Decodable {
-        let token: String
-    }
-
     /// Instagram username being fetched.
     let username: String
     /// Base URL for the configured backend API.
@@ -194,144 +189,24 @@ final class Content {
             return nil
         }
         print("\n[*] Getting \(username) stories")
-        return Self.parsingContent(rootPage, apiBase: api)
+        return StoryParser.parseContent(rootPage, apiBase: api)
     }
 
     /// Downloads all discovered story items to disk.
     /// - Parameter storiesPool: Story media URLs annotated with video metadata.
     func downloadStories(_ storiesPool: [(url: String, isVideo: Bool)]) {
-        func dedupeStories(_ items: [(url: String, isVideo: Bool)]) -> [(url: String, isVideo: Bool)] {
-            var deduped: [(url: String, isVideo: Bool)] = []
-            var indexByKey: [String: Int] = [:]
-            for item in items where !item.url.isEmpty {
-                let key = canonicalStoryKey(for: item.url)
-                if let existingIdx = indexByKey[key] {
-                    let existing = deduped[existingIdx]
-                    let existingIsImgURL = existing.url.contains("/img")
-                    let incomingIsVideoURL = item.url.contains("/video")
-                    if (item.isVideo && !existing.isVideo) || (incomingIsVideoURL && existingIsImgURL) {
-                        deduped[existingIdx] = (item.url, true)
-                    }
-                    continue
-                }
-                indexByKey[key] = deduped.count
-                deduped.append(item)
-            }
-            return deduped
-        }
-
-        let uniqueStories = dedupeStories(storiesPool)
-        let total = uniqueStories.count
-
-        func upgradedVideoURL(from raw: String) -> String? {
-            var upgraded = raw
-            var changed = false
-            for suffix in ["", "2", "3", "4", "5", "6"] {
-                let imgToken = "/img\(suffix).php"
-                let videoToken = "/video\(suffix).php"
-                if upgraded.contains(imgToken) {
-                    upgraded = upgraded.replacingOccurrences(of: imgToken, with: videoToken)
-                    changed = true
-                }
-            }
-            return changed ? upgraded : nil
-        }
-
-        func mediaRequest(for url: URL) -> URLRequest {
-            var request = URLRequest(url: url)
-            for (key, value) in browserHeaders {
-                request.setValue(value, forHTTPHeaderField: key)
-            }
-            request.setValue(api + "/", forHTTPHeaderField: "Referer")
-            request.setValue("*/*", forHTTPHeaderField: "Accept")
-            return request
-        }
-
-        var downloadedCount = 0
-        for (i, item) in uniqueStories.enumerated() {
-            print("\r[*] Downloading stories [\(i + 1)/\(total)]", terminator: "")
-            fflush(stdout)
-            var data: Data?
-            var response: URLResponse?
-            if let videoURL = upgradedVideoURL(from: item.url), let url = URL(string: videoURL), videoURL != item.url {
-                    if let result = try? session.synchronousData(from: mediaRequest(for: url)),
-                       let http = result.1 as? HTTPURLResponse,
-                       let ct = http.value(forHTTPHeaderField: "Content-Type"),
-                       ct.contains("video") || ct.contains("mp4") {
-                        data = result.0
-                        response = result.1
-                    }
-            }
-            if data == nil, let url = URL(string: item.url), let result = try? session.synchronousData(from: mediaRequest(for: url)) {
-                data = result.0
-                response = result.1
-            }
-            guard let data else { continue }
-            let ext: String
-            if let http = response as? HTTPURLResponse,
-               let ct = http.value(forHTTPHeaderField: "Content-Type"),
-               ct.contains("video") || ct.contains("mp4") {
-                ext = "mp4"
-            } else if item.isVideo {
-                ext = "mp4"
-            } else {
-                ext = "jpg"
-            }
-            let filename = String(format: "story_%03d.%@", i + 1, ext)
-            let destPath = (storiesPath as NSString).appendingPathComponent(filename)
-            guard Self.validate(destinationPath: destPath) else { continue }
-            try? data.write(to: URL(fileURLWithPath: destPath))
-            downloadedCount += 1
-        }
-        print("")
-        print("[*] Downloaded \(downloadedCount)/\(total) stories to \(storiesPath)")
+        MediaDownloader(session: session, api: api, storiesPath: storiesPath, highlightsPath: highlightsPath)
+            .downloadStories(storiesPool)
     }
 
     /// Extracts highlight group links and display names from the page HTML.
-    /// - Returns: Dictionary of highlight page URL to local folder name.
+    /// - Returns: Dictionary of highlight page URL to local folder name, or `nil` if none found.
     func getHighlights() -> [String: String]? {
-        guard let doc = try? SwiftSoup.parse(rootPage) else { return nil }
-        // div with class starting with "highlight "
-        let highlightDivs = (try? doc.select("div[class^='highlight ']")) ?? Elements()
-        guard !highlightDivs.isEmpty() else {
+        guard let result = StoryParser.parseHighlights(rootPage, apiBase: api) else {
             ANSI.printYellow("\n[!] Whoops! \(username) does not appear to have any highlights")
             return nil
         }
-
         print("\n[*] Getting \(username) highlights")
-
-        var highlightLinks: [String] = []
-        for div in highlightDivs.array() {
-            guard let a = try? div.select("a").first(),
-                  let href = try? a.attr("href")
-            else { continue }
-            let parts = href.split(separator: "/")
-            let clearLink = "/" + parts.dropFirst(2).joined(separator: "/")
-            highlightLinks.append(clearLink)
-        }
-
-        var highlightsArray: [String] = []
-        var highlightsIdArray: [String] = []
-        for url in highlightLinks {
-            let id = (url as NSString).lastPathComponent
-            highlightsIdArray.append(id)
-            highlightsArray.append(api + url)
-        }
-
-        let nameEls = (try? doc.select("div.highlight-description")) ?? Elements()
-        var highlightsNamesArray: [String] = []
-        for el in nameEls.array() {
-            if let text = try? el.text() {
-                highlightsNamesArray.append(text.trimmingCharacters(in: .whitespacesAndNewlines))
-            }
-        }
-
-        var result: [String: String] = [:]
-        for (idx, link) in highlightsArray.enumerated() {
-            let name = idx < highlightsNamesArray.count ? highlightsNamesArray[idx] : "highlight"
-            let id = idx < highlightsIdArray.count ? highlightsIdArray[idx] : ""
-            result[link] = "\(name)_\(id)"
-        }
         return result
     }
 
@@ -342,320 +217,12 @@ final class Content {
     ///   - start: 1-based index of this highlight in the total list.
     ///   - end: Total number of highlights being downloaded.
     func downloadHighlights(group: String, name: String, start: Int, end: Int) {
-        guard let url = URL(string: group),
-              let (data, _) = try? session.synchronousData(from: url),
-              let html = String(data: data, encoding: .utf8)
-        else { return }
-
-        let highlightDir = (highlightsPath as NSString).appendingPathComponent(name)
-        try? FileManager.default.createDirectory(atPath: highlightDir, withIntermediateDirectories: true)
-
-        let links = Self.parsingContent(html, apiBase: api)
-        let total = links.count
-        for (i, link) in links.enumerated() {
-            print("\r[*] Downloading highlight \(start) of \(end) [\(i + 1)/\(total)]", terminator: "")
-            fflush(stdout)
-            guard let mediaURL = URL(string: link),
-                  let (data, response) = try? session.synchronousData(from: mediaURL)
-            else { continue }
-            let filename = Self.filename(for: link, index: i, response: response)
-            let destPath = (highlightDir as NSString).appendingPathComponent(filename)
-            guard Self.validate(destinationPath: destPath) else { continue }
-            try? data.write(to: URL(fileURLWithPath: destPath))
-        }
-        print("")
-    }
-
-    /// Parses media URLs from backend HTML response content.
-    /// - Parameters:
-    ///   - page: Raw HTML page content.
-    ///   - apiBase: Backend API base URL.
-    /// - Returns: Ordered list of media URLs.
-    static func parsingContent(_ page: String, apiBase: String) -> [String] {
-        var contentLinks: [String] = []
-        guard let doc = try? SwiftSoup.parse(page) else { return contentLinks }
-
-        // insta-stories-viewer.com: img src with cdn proxy URLs (exclude profile avatar)
-        if apiBase.contains("insta-stories-viewer") {
-            let imgs = (try? doc.select("img[src*='cdn.insta-stories-viewer.com/img.php']:not(.profile__avatar-pic):not(.popup__avatar-pic)")) ?? Elements()
-            var seen = Set<String>()
-            for img in imgs.array() {
-                guard let src = try? img.attr("src"),
-                      src.hasPrefix("http"),
-                      !seen.contains(src)
-                else { continue }
-                seen.insert(src)
-                contentLinks.append(src)
-            }
-            return contentLinks
-        }
-
-        // insta-stories.com / anonyig style: div.download-story-container with onclick
-        let containers = (try? doc.select("div.download-story-container")) ?? Elements()
-        let pattern = try! NSRegularExpression(pattern: #"(https://scontent\S+)(.*?)'"#, options: [])
-
-        for div in containers.array() {
-            guard let link = try? div.select("a.download-story").first(),
-                  let onclick = try? link.attr("onclick")
-            else { continue }
-            let range = NSRange(onclick.startIndex..., in: onclick)
-            guard let match = pattern.firstMatch(in: onclick, options: [], range: range),
-                  let urlRange = Range(match.range(at: 1), in: onclick)
-            else { continue }
-            var url = String(onclick[urlRange])
-            url = url
-                .replacingOccurrences(of: "&amp;", with: "&")
-                .replacingOccurrences(of: "&lt;", with: "<")
-                .replacingOccurrences(of: "&gt;", with: ">")
-                .replacingOccurrences(of: "&quot;", with: "\"")
-            contentLinks.append(url)
-        }
-        return contentLinks
-    }
-
-    /// Parses story tile metadata from `insta-stories-viewer` page markup.
-    /// - Parameter page: Raw HTML page content.
-    /// - Returns: Unique story URLs paired with inferred video flag.
-    static func parsingViewerStoryItems(_ page: String) -> [(url: String, isVideo: Bool)] {
-        var items: [(url: String, isVideo: Bool)] = []
-        guard let doc = try? SwiftSoup.parse(page) else { return items }
-        let links = (try? doc.select(".profile__tabs-media-item-link.show-modal[data-type='stories']")) ?? Elements()
-        var indexByKey: [String: Int] = [:]
-
-        for el in links.array() {
-            guard let content = try? el.attr("data-content"), !content.isEmpty else { continue }
-            let mediaType = ((try? el.attr("data-media-type")) ?? "").lowercased()
-            let filename = ((try? el.attr("data-filename")) ?? "").lowercased()
-            let isVideo = mediaType == "video" || filename.hasSuffix(".mp4")
-            let key = canonicalStoryKey(for: content)
-            if let existingIdx = indexByKey[key] {
-                let existing = items[existingIdx]
-                let existingIsImgURL = existing.url.contains("/img")
-                let incomingIsVideoURL = content.contains("/video")
-                if (isVideo && !existing.isVideo) || (incomingIsVideoURL && existingIsImgURL) {
-                    items[existingIdx] = (content, true)
-                }
-                continue
-            }
-            indexByKey[key] = items.count
-            items.append((content, isVideo))
-        }
-        return items
-    }
-
-    /// Fetches live story reels for `insta-stories-viewer` via its Socket.IO channel.
-    /// - Parameters:
-    ///   - rootPage: Initial profile HTML used to read runtime constants.
-    ///   - username: Instagram username.
-    ///   - apiBase: Backend base URL.
-    ///   - session: URL session used for HTTP and WebSocket requests.
-    ///   - debug: Enables debug logging.
-    /// - Returns: Story items with concrete media URLs, or an empty list on failure.
-    static func fetchViewerStoryItemsViaSocket(rootPage: String, username: String, apiBase: String, session: URLSession, debug: Bool) -> [(url: String, isVideo: Bool)] {
-        func firstMatch(_ pattern: String, in text: String) -> String? {
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-            let range = NSRange(text.startIndex..., in: text)
-            guard let m = regex.firstMatch(in: text, range: range),
-                  let r = Range(m.range(at: 1), in: text)
-            else { return nil }
-            return String(text[r])
-        }
-
-        func encodeURIComponent(_ input: String) -> String {
-            var allowed = CharacterSet.alphanumerics
-            allowed.insert(charactersIn: "-_.!~*'()")
-            return input.addingPercentEncoding(withAllowedCharacters: allowed) ?? input
-        }
-
-        let imgPath = firstMatch(#"var\s+IMG_PATH\s*=\s*'([^']+)'"#, in: rootPage) ?? "https://cdn.insta-stories-viewer.com/img.php?url="
-        let imgPathR = firstMatch(#"var\s+IMG_PATH_R\s*=\s*'([^']+)'"#, in: rootPage) ?? imgPath
-        let userNeedsUpdate = firstMatch(#"var\s+USER_NEED_UPDATE\s*=\s*(true|false)"#, in: rootPage)?.lowercased() == "true"
-
-        let referer = "\(apiBase)/\(username)/"
-        guard let connectURL = URL(string: "\(apiBase)/connect/") else { return [] }
-
-        do {
-            var connectRequest = URLRequest(url: connectURL)
-            connectRequest.setValue(browserHeaders["User-Agent"], forHTTPHeaderField: "User-Agent")
-            connectRequest.setValue(browserHeaders["Accept"], forHTTPHeaderField: "Accept")
-            connectRequest.setValue(browserHeaders["Accept-Language"], forHTTPHeaderField: "Accept-Language")
-            connectRequest.setValue(referer, forHTTPHeaderField: "Referer")
-            let (tokenData, _) = try session.synchronousData(from: connectRequest)
-            let tokenResponse = try JSONDecoder().decode(ViewerSocketToken.self, from: tokenData)
-            let token = tokenResponse.token
-
-            guard let wsURL = URL(string: "\(apiBase)/socket.io/?EIO=4&transport=websocket") else { return [] }
-            var wsRequest = URLRequest(url: wsURL)
-            wsRequest.setValue(browserHeaders["User-Agent"], forHTTPHeaderField: "User-Agent")
-            wsRequest.setValue(browserHeaders["Accept"], forHTTPHeaderField: "Accept")
-            wsRequest.setValue(browserHeaders["Accept-Language"], forHTTPHeaderField: "Accept-Language")
-            wsRequest.setValue(referer, forHTTPHeaderField: "Referer")
-            if let host = URL(string: apiBase)?.host {
-                wsRequest.setValue("https://\(host)", forHTTPHeaderField: "Origin")
-            }
-
-            let ws = session.webSocketTask(with: wsRequest)
-            ws.resume()
-
-            let doneSem = DispatchSemaphore(value: 0)
-            var foundItems: [(url: String, isVideo: Bool)] = []
-            var hasSentSearch = false
-            var isDone = false
-            let stateLock = NSLock()
-
-            func finish() {
-                stateLock.lock()
-                defer { stateLock.unlock() }
-                if isDone { return }
-                isDone = true
-                doneSem.signal()
-            }
-
-            func send(_ text: String) {
-                ws.send(.string(text)) { _ in }
-            }
-
-            func consumeSearchResultFrame(_ text: String) -> [(url: String, isVideo: Bool)] {
-                guard text.hasPrefix("42"), text.count > 2 else { return [] }
-                let payloadText = String(text.dropFirst(2))
-                guard let payloadData = payloadText.data(using: .utf8),
-                      let payload = try? JSONSerialization.jsonObject(with: payloadData) as? [Any],
-                      payload.count >= 2,
-                      let event = payload[0] as? String,
-                      event == "searchResult",
-                      let body = payload[1] as? [String: Any],
-                      let data = body["data"] as? [String: Any],
-                      let user = data["user"] as? [String: Any],
-                      let reels = user["reels"] as? [[String: Any]]
-                else { return [] }
-
-                let serverCode = data["serverCode"] as? Int ?? 0
-                let basePath = [2].contains(serverCode) ? imgPathR : imgPath
-                var result: [(url: String, isVideo: Bool)] = []
-
-                for reel in reels {
-                    let isVideo = (reel["is_video"] as? Bool) == true
-                    let rawVideoURL = (reel["video_url"] as? String) ?? ""
-                    let rawImageURL = (reel["display_url"] as? String) ?? ""
-                    let raw = (isVideo && !rawVideoURL.isEmpty) ? rawVideoURL : rawImageURL
-                    guard !raw.isEmpty else { continue }
-                    let fullURL = basePath + encodeURIComponent(raw)
-                    result.append((fullURL, isVideo))
-                }
-                return result
-            }
-
-            func receiveLoop(_ depth: Int = 0) {
-                if depth > 200 {
-                    finish()
-                    return
-                }
-                ws.receive { result in
-                    switch result {
-                    case .failure:
-                        finish()
-                    case .success(let message):
-                        let text: String
-                        switch message {
-                        case .string(let s): text = s
-                        case .data(let d): text = String(data: d, encoding: .utf8) ?? ""
-                        @unknown default: text = ""
-                        }
-
-                        if text.hasPrefix("0{") {
-                            send("40")
-                            receiveLoop(depth + 1)
-                            return
-                        }
-
-                        if text.hasPrefix("40"), !hasSentSearch {
-                            hasSentSearch = true
-                            let ts = Int(Date().timeIntervalSince1970 * 1000)
-                            let payload = #"{"username":"\#(username)","date":\#(ts),"token":"\#(token)"}"#
-                            if userNeedsUpdate {
-                                send(#"42["search",\#(payload)]"#)
-                            } else {
-                                send(#"42["fakeSearch",\#(payload)]"#)
-                            }
-                            send(#"42["search",\#(payload)]"#)
-                            send(#"42["fakeSearch",\#(payload)]"#)
-                            receiveLoop(depth + 1)
-                            return
-                        }
-
-                        if text == "2" {
-                            send("3")
-                            receiveLoop(depth + 1)
-                            return
-                        }
-
-                        let parsed = consumeSearchResultFrame(text)
-                        if !parsed.isEmpty {
-                            foundItems = parsed
-                            finish()
-                            return
-                        }
-
-                        receiveLoop(depth + 1)
-                    }
-                }
-            }
-
-            receiveLoop()
-            _ = doneSem.wait(timeout: .now() + 25)
-            ws.cancel(with: .normalClosure, reason: nil)
-
-            if debug {
-                print(" [debug: socket extracted \(foundItems.count) story item(s)]")
-            }
-            return foundItems
-        } catch {
-            if debug {
-                print(" [debug: socket extraction failed: \(error.localizedDescription)]")
-            }
-            return []
-        }
-    }
-
-    /// Computes a local filename for a downloaded media item.
-    /// - Parameters:
-    ///   - link: Original media link.
-    ///   - index: Zero-based position in the current download list.
-    ///   - response: HTTP response used to infer content type.
-    /// - Returns: Filename with extension.
-    static func filename(for link: String, index: Int, response: URLResponse?) -> String {
-        let pathComponent = (link as NSString).lastPathComponent
-        if pathComponent.contains("."), !pathComponent.hasPrefix("img.") {
-            return pathComponent
-        }
-        let ext: String
-        if let http = response as? HTTPURLResponse,
-           let contentType = http.value(forHTTPHeaderField: "Content-Type") {
-            if contentType.contains("video") || contentType.contains("mp4") { ext = "mp4" }
-            else if contentType.contains("image") { ext = "jpg" }
-            else { ext = "jpg" }
-        } else {
-            ext = "jpg"
-        }
-        return String(format: "story_%03d.%@", index + 1, ext)
-    }
-
-    /// Checks whether a file already exists at the given path.
-    /// - Parameter path: Full destination path to check.
-    /// - Returns: `true` if no file exists at that path.
-    static func validate(destinationPath path: String) -> Bool {
-        !FileManager.default.fileExists(atPath: path)
+        MediaDownloader(session: session, api: api, storiesPath: storiesPath, highlightsPath: highlightsPath)
+            .downloadHighlights(group: group, name: name, start: start, end: end)
     }
 }
 
 // MARK: - HTTP Helpers
-
-/// Browser-like HTTP headers used for requests to scraping backends.
-private let browserHeaders: [String: String] = [
-    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language": "en-US,en;q=0.9",
-]
 
 /// Provides blocking wrappers around URLSession request APIs.
 extension URLSession {
@@ -779,9 +346,9 @@ struct SwiftstoriesCommand: ParsableCommand {
                 }
                 rootPage = text
                 if apiBase.contains("insta-stories-viewer") {
-                    storyItems = Content.parsingViewerStoryItems(text)
+                    storyItems = StoryParser.parseViewerStoryItems(text)
                     if storyItems.isEmpty {
-                        storyItems = Content.fetchViewerStoryItemsViaSocket(
+                        storyItems = SocketStoryFetcher.fetchItems(
                             rootPage: text,
                             username: user,
                             apiBase: apiBase,
