@@ -66,18 +66,6 @@ final class WebViewFetcher: NSObject {
     })();
     """
 
-    /// Normalizes provider-specific media URL variants to a canonical key.
-    /// - Parameter url: Raw media URL.
-    /// - Returns: Canonicalized key used for deduplication.
-    private static func canonicalStoryKey(for url: String) -> String {
-        var normalized = url
-        for suffix in ["", "2", "3", "4", "5", "6"] {
-            normalized = normalized.replacingOccurrences(of: "/img\(suffix).php", with: "/media\(suffix).php")
-            normalized = normalized.replacingOccurrences(of: "/video\(suffix).php", with: "/media\(suffix).php")
-        }
-        return normalized
-    }
-
     /// Merges an extracted story candidate while preserving preferred video links.
     /// - Parameters:
     ///   - url: Story media URL.
@@ -92,8 +80,8 @@ final class WebViewFetcher: NSObject {
             return
         }
 
-        let key = Self.canonicalStoryKey(for: url)
-        if let sameStory = extractedItems.firstIndex(where: { Self.canonicalStoryKey(for: $0.url) == key }) {
+        let key = canonicalStoryKey(for: url)
+        if let sameStory = extractedItems.firstIndex(where: { canonicalStoryKey(for: $0.url) == key }) {
             let existing = extractedItems[sameStory]
             let existingIsImg = existing.url.contains("/img")
             let incomingIsVideoURL = url.contains("/video")

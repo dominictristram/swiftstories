@@ -200,15 +200,6 @@ final class Content {
     /// Downloads all discovered story items to disk.
     /// - Parameter storiesPool: Story media URLs annotated with video metadata.
     func downloadStories(_ storiesPool: [(url: String, isVideo: Bool)]) {
-        func canonicalStoryKey(for url: String) -> String {
-            var normalized = url
-            for suffix in ["", "2", "3", "4", "5", "6"] {
-                normalized = normalized.replacingOccurrences(of: "/img\(suffix).php", with: "/media\(suffix).php")
-                normalized = normalized.replacingOccurrences(of: "/video\(suffix).php", with: "/media\(suffix).php")
-            }
-            return normalized
-        }
-
         func dedupeStories(_ items: [(url: String, isVideo: Bool)]) -> [(url: String, isVideo: Bool)] {
             var deduped: [(url: String, isVideo: Bool)] = []
             var indexByKey: [String: Int] = [:]
@@ -430,15 +421,6 @@ final class Content {
         guard let doc = try? SwiftSoup.parse(page) else { return items }
         let links = (try? doc.select(".profile__tabs-media-item-link.show-modal[data-type='stories']")) ?? Elements()
         var indexByKey: [String: Int] = [:]
-
-        func canonicalStoryKey(for url: String) -> String {
-            var normalized = url
-            for suffix in ["", "2", "3", "4", "5", "6"] {
-                normalized = normalized.replacingOccurrences(of: "/img\(suffix).php", with: "/media\(suffix).php")
-                normalized = normalized.replacingOccurrences(of: "/video\(suffix).php", with: "/media\(suffix).php")
-            }
-            return normalized
-        }
 
         for el in links.array() {
             guard let content = try? el.attr("data-content"), !content.isEmpty else { continue }
