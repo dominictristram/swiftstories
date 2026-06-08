@@ -287,8 +287,8 @@ final class Content {
                 ext = "jpg"
             }
             let filename = String(format: "story_%03d.%@", i + 1, ext)
-            guard Self.validate(filename: filename, inPath: storiesPath) else { continue }
             let destPath = (storiesPath as NSString).appendingPathComponent(filename)
+            guard Self.validate(destinationPath: destPath) else { continue }
             try? data.write(to: URL(fileURLWithPath: destPath))
             downloadedCount += 1
         }
@@ -368,8 +368,8 @@ final class Content {
                   let (data, response) = try? session.synchronousData(from: mediaURL)
             else { continue }
             let filename = Self.filename(for: link, index: i, response: response)
-            guard Self.validate(filename: filename, inPath: highlightsPath) else { continue }
             let destPath = (highlightDir as NSString).appendingPathComponent(filename)
+            guard Self.validate(destinationPath: destPath) else { continue }
             try? data.write(to: URL(fileURLWithPath: destPath))
         }
         print("")
@@ -658,23 +658,11 @@ final class Content {
         return String(format: "story_%03d.%@", index + 1, ext)
     }
 
-    /// Checks whether a filename already exists in a target directory tree.
-    /// - Parameters:
-    ///   - filename: Candidate filename.
-    ///   - path: Root path to inspect.
-    /// - Returns: `true` if no existing file uses the same name.
-    static func validate(filename: String, inPath path: String) -> Bool {
-        let fm = FileManager.default
-        var existingFiles: Set<String> = []
-        if let enumerator = fm.enumerator(atPath: path) {
-            while let file = enumerator.nextObject() as? String {
-                let name = (file as NSString).lastPathComponent
-                if !name.hasPrefix(".") {
-                    existingFiles.insert(name)
-                }
-            }
-        }
-        return !existingFiles.contains(filename)
+    /// Checks whether a file already exists at the given path.
+    /// - Parameter path: Full destination path to check.
+    /// - Returns: `true` if no file exists at that path.
+    static func validate(destinationPath path: String) -> Bool {
+        !FileManager.default.fileExists(atPath: path)
     }
 }
 
