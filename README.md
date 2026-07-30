@@ -114,9 +114,9 @@ users/
 If you want to automatically download the stories of a user every day you can do this with
 launchd.
 
-Create a text file in ~/Library/LaunchAgents/com.some.identifier.swiftstories.plist as
-follows, replacing installpath with the full path of where you installed swiftstories and instagramusername
-with the instagram user you wish to regularly download stories from:
+Create a text file at `~/Library/LaunchAgents/com.some.identifier.swiftstories.plist` as
+follows, replacing `installpath` with the full path of where you installed swiftstories and
+`instagramusername` with the Instagram user you wish to regularly download stories from:
 
 ```text
 <?xml version="1.0" encoding="UTF-8"?>
@@ -138,7 +138,7 @@ with the instagram user you wish to regularly download stories from:
         <string>run</string>
         <string>swiftstories</string>
         <string>-u</string>
-        <string>instragramusername</string>
+        <string>instagramusername</string>
         <string>--stories</string>
     </array>
 
@@ -164,10 +164,37 @@ with the instagram user you wish to regularly download stories from:
 </plist>
 ```
 
-Then, on the command line type:
+Validate the file, then register the LaunchAgent for the current user:
 
 ```bash
-launchctl load ~/Library/LaunchAgents/com.some.identifier.swiftstories.plist
+plutil -lint ~/Library/LaunchAgents/com.some.identifier.swiftstories.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.some.identifier.swiftstories.plist
+```
+
+If `bootstrap` reports `Bootstrap failed: 5: Input/output error`, the LaunchAgent may already be registered. Check its status with:
+
+```bash
+launchctl print gui/$(id -u)/com.some.identifier.swiftstories
+```
+
+If that command prints the service details, it is loaded. You can run it immediately to test it (without waiting for the scheduled time):
+
+```bash
+launchctl kickstart -k gui/$(id -u)/com.some.identifier.swiftstories
+```
+
+To apply changes after editing the plist, unregister it and register it again:
+
+```bash
+launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.some.identifier.swiftstories.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.some.identifier.swiftstories.plist
+```
+
+The example writes normal output and errors to the following files:
+
+```bash
+tail -f /tmp/swiftstories.log
+tail -f /tmp/swiftstories.error.log
 ```
 
 ## Notes
