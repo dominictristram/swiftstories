@@ -67,6 +67,7 @@ final class MediaDownloader {
         }
 
         var downloadedCount = 0
+        var existingCount = 0
         for (i, item) in uniqueStories.enumerated() {
             print("\r[*] Downloading stories [\(i + 1)/\(total)]", terminator: "")
             fflush(stdout)
@@ -84,12 +85,21 @@ final class MediaDownloader {
             if data == nil, let url = URL(string: item.url) {
                 do {
                     let result = try session.synchronousData(from: mediaRequest(for: url))
-                    data = result.0
-                    response = result.1
+                    if let http = result.1 as? HTTPURLResponse,
+                       !(200 ... 299).contains(http.statusCode) {
+                        print("")
+                        ANSI.printRed("[!] Failed to download story \(i + 1): HTTP \(http.statusCode)")
+                    } else {
+                        data = result.0
+                        response = result.1
+                    }
                 } catch {
                     print("")
-                    ANSI.printRed("[!] Network error: \(error.localizedDescription)")
+                    ANSI.printRed("[!] Failed to download story \(i + 1): \(error.localizedDescription)")
                 }
+            } else if data == nil {
+                print("")
+                ANSI.printRed("[!] Invalid media URL for story \(i + 1): \(item.url)")
             }
             guard let data else {
                 print("")
@@ -108,7 +118,10 @@ final class MediaDownloader {
             }
             let filename = String(format: "story_%03d.%@", i + 1, ext)
             let destPath = (storiesPath as NSString).appendingPathComponent(filename)
-            guard Self.validate(destinationPath: destPath) else { continue }
+            guard Self.validate(destinationPath: destPath) else {
+                existingCount += 1
+                continue
+            }
             do {
                 try data.write(to: URL(fileURLWithPath: destPath))
                 downloadedCount += 1
@@ -118,7 +131,11 @@ final class MediaDownloader {
             }
         }
         print("")
-        print("[*] Downloaded \(downloadedCount)/\(total) stories to \(storiesPath)")
+        var summary = "[*] Downloaded \(downloadedCount)/\(total) stories to \(storiesPath)"
+        if existingCount > 0 {
+            summary += " (\(existingCount) already existed)"
+        }
+        print(summary)
     }
 
     // MARK: - Highlights
@@ -134,10 +151,19 @@ final class MediaDownloader {
             ANSI.printRed("[!] Invalid highlight URL: \(group)")
             return
         }
-        guard let (data, _) = try? session.synchronousData(from: url) else {
-            ANSI.printRed("[!] Failed to fetch highlight page: \(group)")
+        let pageResponse: (Data, URLResponse)
+        do {
+            pageResponse = try session.synchronousData(from: url)
+        } catch {
+            ANSI.printRed("[!] Failed to fetch highlight page: \(error.localizedDescription)")
             return
         }
+        if let http = pageResponse.1 as? HTTPURLResponse,
+           !(200 ... 299).contains(http.statusCode) {
+            ANSI.printRed("[!] Failed to fetch highlight page: HTTP \(http.statusCode)")
+            return
+        }
+        let data = pageResponse.0
         guard let html = String(data: data, encoding: .utf8) else {
             ANSI.printRed("[!] Failed to decode highlight page: \(group)")
             return
@@ -156,11 +182,23 @@ final class MediaDownloader {
         for (i, link) in links.enumerated() {
             print("\r[*] Downloading highlight \(start) of \(end) [\(i + 1)/\(total)]", terminator: "")
             fflush(stdout)
-            guard let mediaURL = URL(string: link) else { continue }
-            guard let (data, response) = try? session.synchronousData(from: mediaURL) else {
-                ANSI.printRed("\n[!] Failed to download: \(link)")
+            guard let mediaURL = URL(string: link) else {
+                ANSI.printRed("\n[!] Invalid highlight media URL: \(link)")
                 continue
             }
+            let mediaResponse: (Data, URLResponse)
+            do {
+                mediaResponse = try session.synchronousData(from: mediaURL)
+            } catch {
+                ANSI.printRed("\n[!] Failed to download highlight item \(i + 1): \(error.localizedDescription)")
+                continue
+            }
+            if let http = mediaResponse.1 as? HTTPURLResponse,
+               !(200 ... 299).contains(http.statusCode) {
+                ANSI.printRed("\n[!] Failed to download highlight item \(i + 1): HTTP \(http.statusCode)")
+                continue
+            }
+            let (data, response) = mediaResponse
             let filename = Self.filename(for: link, index: i, response: response)
             let destPath = (highlightDir as NSString).appendingPathComponent(filename)
             guard Self.validate(destinationPath: destPath) else { continue }

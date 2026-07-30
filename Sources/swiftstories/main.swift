@@ -8,28 +8,19 @@
 import ArgumentParser
 import Foundation
 
-// MARK: - ANSI Colors
+// MARK: - Console Output
 
-/// Provides ANSI escape sequences and convenience printers for terminal output.
+/// Provides compatibility helpers for color-coded terminal messages.
 enum ANSI {
-    /// Red terminal color code.
-    static let red = "\u{001B}[31m"
-    /// Yellow terminal color code.
-    static let yellow = "\u{001B}[33m"
-    /// Green terminal color code.
-    static let green = "\u{001B}[32m"
-    /// Terminal reset color code.
-    static let reset = "\u{001B}[0m"
-
-    /// Prints a message in red.
+    /// Writes an error to standard error.
     /// - Parameter msg: Message text to print.
-    static func printRed(_ msg: String) { print("\(red)\(msg)\(reset)") }
-    /// Prints a message in yellow.
+    static func printRed(_ msg: String) { Console.error(msg) }
+    /// Writes a warning to standard error.
     /// - Parameter msg: Message text to print.
-    static func printYellow(_ msg: String) { print("\(yellow)\(msg)\(reset)") }
-    /// Prints a message in green.
+    static func printYellow(_ msg: String) { Console.warning(msg) }
+    /// Writes a success message to standard output.
     /// - Parameter msg: Message text to print.
-    static func printGreen(_ msg: String) { print("\(green)\(msg)\(reset)") }
+    static func printGreen(_ msg: String) { Console.success(msg) }
 }
 
 // MARK: - SSL Bypass Delegate
@@ -193,7 +184,7 @@ final class Content {
             return nil
         }
         if rootPage.contains("There has been an error. Please try again later.") {
-            ANSI.printYellow("\n[!] Server error. Please try again later")
+            ANSI.printRed("\n[!] Server error while fetching stories for '\(username)'. Please try again later")
             return nil
         }
         print("\n[*] Getting \(username) stories")
@@ -330,7 +321,10 @@ struct SwiftstoriesCommand: ParsableCommand {
             } else {
                 link = "\(apiBase)/stories/\(user)"
             }
-            guard let url = URL(string: link) else { continue }
+            guard let url = URL(string: link) else {
+                ANSI.printRed("[!] Invalid backend URL for '\(user)': \(link)")
+                continue
+            }
 
             let rootPage: String
             var storyItems: [(url: String, isVideo: Bool)]
@@ -423,7 +417,11 @@ struct SwiftstoriesCommand: ParsableCommand {
             }
         }
 
-        ANSI.printGreen("\n[*] All tasks have been completed\n")
+        if Console.hasReportedError {
+            ANSI.printRed("\n[!] Finished with errors. Check the messages above and retry failed downloads.")
+            throw ExitCode.failure
+        }
+        ANSI.printGreen("\n[*] All tasks completed successfully\n")
     }
 }
 

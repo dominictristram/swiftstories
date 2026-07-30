@@ -197,6 +197,11 @@ tail -f /tmp/swiftstories.log
 tail -f /tmp/swiftstories.error.log
 ```
 
+Errors are written to standard error and cause `swiftstories` to exit with a non-zero status.
+When output is redirected (as it is under launchd), log messages include timestamps and omit
+terminal colour codes. Conditions such as a private account or no current stories are warnings,
+not command failures.
+
 ## Notes
 
 - This tool only works for publicly accessible content from accounts/backends that return media links.
