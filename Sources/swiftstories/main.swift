@@ -350,13 +350,17 @@ struct SwiftstoriesCommand: ParsableCommand {
                 if apiBase.contains("insta-stories-viewer") {
                     storyItems = StoryParser.parseViewerStoryItems(text)
                     if storyItems.isEmpty {
-                        storyItems = SocketStoryFetcher.fetchItems(
+                        let socketResult = SocketStoryFetcher.fetchItems(
                             rootPage: text,
                             username: user,
                             apiBase: apiBase,
                             session: session,
                             debug: debug
                         )
+                        storyItems = socketResult.items
+                        if let failure = socketResult.failureDescription {
+                            ANSI.printRed("[!] Failed to fetch stories for '\(user)': \(failure)")
+                        }
                     }
                 } else {
                     storyItems = []

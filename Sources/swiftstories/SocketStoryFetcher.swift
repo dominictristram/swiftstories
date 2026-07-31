@@ -2,6 +2,12 @@ import Foundation
 
 /// Fetches story data from ``insta-stories-viewer`` via its Socket.IO channel.
 enum SocketStoryFetcher {
+    /// Result of a backend story search.
+    struct FetchResult {
+        let items: [(url: String, isVideo: Bool)]
+        let failureDescription: String?
+    }
+
     private struct ViewerSocketToken: Decodable {
         let token: String
     }
@@ -13,8 +19,8 @@ enum SocketStoryFetcher {
     ///   - apiBase: Backend base URL.
     ///   - session: URL session used for HTTP and WebSocket requests.
     ///   - debug: Enables debug logging.
-    /// - Returns: Story items with concrete media URLs, or an empty list on failure.
-    static func fetchItems(rootPage: String, username: String, apiBase: String, session: URLSession, debug: Bool) -> [(url: String, isVideo: Bool)] {
+    /// - Returns: Story items with concrete media URLs and an optional backend failure.
+    static func fetchItems(rootPage: String, username: String, apiBase: String, session: URLSession, debug: Bool) -> FetchResult {
         func firstMatch(_ pattern: String, in text: String) -> String? {
             guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
             let range = NSRange(text.startIndex..., in: text)
@@ -35,7 +41,9 @@ enum SocketStoryFetcher {
         let userNeedsUpdate = firstMatch(#"var\s+USER_NEED_UPDATE\s*=\s*(true|false)"#, in: rootPage)?.lowercased() == "true"
 
         let referer = "\(apiBase)/\(username)/"
-        guard let connectURL = URL(string: "\(apiBase)/connect/") else { return [] }
+        guard let connectURL = URL(string: "\(apiBase)/connect/") else {
+            return FetchResult(items: [], failureDescription: "Invalid backend connection URL")
+        }
 
         do {
             var connectRequest = URLRequest(url: connectURL)
@@ -47,7 +55,9 @@ enum SocketStoryFetcher {
             let tokenResponse = try JSONDecoder().decode(ViewerSocketToken.self, from: tokenData)
             let token = tokenResponse.token
 
-            guard let wsURL = URL(string: "\(apiBase)/socket.io/?EIO=4&transport=websocket") else { return [] }
+            guard let wsURL = URL(string: "\(apiBase)/socket.io/?EIO=4&transport=websocket") else {
+                return FetchResult(items: [], failureDescription: "Invalid backend WebSocket URL")
+            }
             var wsRequest = URLRequest(url: wsURL)
             wsRequest.setValue(browserHeaders["User-Agent"], forHTTPHeaderField: "User-Agent")
             wsRequest.setValue(browserHeaders["Accept"], forHTTPHeaderField: "Accept")
@@ -62,6 +72,7 @@ enum SocketStoryFetcher {
 
             let doneSem = DispatchSemaphore(value: 0)
             var foundItems: [(url: String, isVideo: Bool)] = []
+            var backendFailure: String?
             var hasSentSearch = false
             var isDone = false
             let stateLock = NSLock()
@@ -78,8 +89,8 @@ enum SocketStoryFetcher {
                 ws.send(.string(text)) { _ in }
             }
 
-            func consumeSearchResultFrame(_ text: String) -> [(url: String, isVideo: Bool)] {
-                guard text.hasPrefix("42"), text.count > 2 else { return [] }
+            func consumeSearchResultFrame(_ text: String) -> (items: [(url: String, isVideo: Bool)], failure: String?)? {
+                guard text.hasPrefix("42"), text.count > 2 else { return nil }
                 let payloadText = String(text.dropFirst(2))
                 guard let payloadData = payloadText.data(using: .utf8),
                       let payload = try? JSONSerialization.jsonObject(with: payloadData) as? [Any],
@@ -87,10 +98,18 @@ enum SocketStoryFetcher {
                       let event = payload[0] as? String,
                       event == "searchResult",
                       let body = payload[1] as? [String: Any],
-                      let data = body["data"] as? [String: Any],
-                      let user = data["user"] as? [String: Any],
-                      let reels = user["reels"] as? [[String: Any]]
-                else { return [] }
+                      let data = body["data"] as? [String: Any]
+                else { return nil }
+
+                if (data["status"] as? String) == "error" {
+                    let code = data["code"].map { String(describing: $0) } ?? "unknown"
+                    return ([], "Backend story retrieval failed (code \(code))")
+                }
+
+                guard let user = data["user"] as? [String: Any] else {
+                    return ([], "Backend returned an invalid story response")
+                }
+                let reels = user["reels"] as? [[String: Any]] ?? []
 
                 let serverCode = data["serverCode"] as? Int ?? 0
                 let basePath = [2].contains(serverCode) ? imgPathR : imgPath
@@ -105,7 +124,7 @@ enum SocketStoryFetcher {
                     let fullURL = basePath + encodeURIComponent(raw)
                     result.append((fullURL, isVideo))
                 }
-                return result
+                return (result, nil)
             }
 
             func receiveLoop(_ depth: Int = 0) {
@@ -115,7 +134,8 @@ enum SocketStoryFetcher {
                 }
                 ws.receive { result in
                     switch result {
-                    case .failure:
+                    case .failure(let error):
+                        backendFailure = "Backend WebSocket failed: \(error.localizedDescription)"
                         finish()
                     case .success(let message):
                         let text: String
@@ -134,14 +154,12 @@ enum SocketStoryFetcher {
                         if text.hasPrefix("40"), !hasSentSearch {
                             hasSentSearch = true
                             let ts = Int(Date().timeIntervalSince1970 * 1000)
-                            let payload = #"{"username":"\#(username)","date":\#(ts),"token":"\#(token)"}"#
+                            let payload = #"{"username":"\#(username)","date":\#(ts),"token":"\#(token)","serverType":"stories"}"#
                             if userNeedsUpdate {
                                 send(#"42["search",\#(payload)]"#)
                             } else {
                                 send(#"42["fakeSearch",\#(payload)]"#)
                             }
-                            send(#"42["search",\#(payload)]"#)
-                            send(#"42["fakeSearch",\#(payload)]"#)
                             receiveLoop(depth + 1)
                             return
                         }
@@ -152,9 +170,9 @@ enum SocketStoryFetcher {
                             return
                         }
 
-                        let parsed = consumeSearchResultFrame(text)
-                        if !parsed.isEmpty {
-                            foundItems = parsed
+                        if let parsed = consumeSearchResultFrame(text) {
+                            foundItems = parsed.items
+                            backendFailure = parsed.failure
                             finish()
                             return
                         }
@@ -165,18 +183,20 @@ enum SocketStoryFetcher {
             }
 
             receiveLoop()
-            _ = doneSem.wait(timeout: .now() + 25)
+            if doneSem.wait(timeout: .now() + 25) == .timedOut {
+                backendFailure = "Backend story request timed out"
+            }
             ws.cancel(with: .normalClosure, reason: nil)
 
             if debug {
                 print(" [debug: socket extracted \(foundItems.count) story item(s)]")
             }
-            return foundItems
+            return FetchResult(items: foundItems, failureDescription: backendFailure)
         } catch {
             if debug {
                 print(" [debug: socket extraction failed: \(error.localizedDescription)]")
             }
-            return []
+            return FetchResult(items: [], failureDescription: error.localizedDescription)
         }
     }
 }
