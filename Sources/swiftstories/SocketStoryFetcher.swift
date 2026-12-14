@@ -12,6 +12,23 @@ enum SocketStoryFetcher {
         let token: String
     }
 
+    private static func tokenRetryDelay(after response: HTTPURLResponse) -> TimeInterval {
+        let minimumDelay: TimeInterval = 60
+        guard let retryAfter = response.value(forHTTPHeaderField: "Retry-After")?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        else { return minimumDelay }
+
+        if let seconds = TimeInterval(retryAfter), seconds.isFinite {
+            return max(minimumDelay, seconds)
+        }
+
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        guard let retryDate = formatter.date(from: retryAfter) else { return minimumDelay }
+        return max(minimumDelay, retryDate.timeIntervalSinceNow)
+    }
+
     /// Fetches live story reels for ``insta-stories-viewer`` via its Socket.IO channel.
     /// - Parameters:
     ///   - rootPage: Initial profile HTML used to read runtime constants.
@@ -51,7 +68,30 @@ enum SocketStoryFetcher {
             connectRequest.setValue(browserHeaders["Accept"], forHTTPHeaderField: "Accept")
             connectRequest.setValue(browserHeaders["Accept-Language"], forHTTPHeaderField: "Accept-Language")
             connectRequest.setValue(referer, forHTTPHeaderField: "Referer")
-            let (tokenData, _) = try session.synchronousData(from: connectRequest)
+            var (tokenData, tokenHTTPResponse) = try session.synchronousData(from: connectRequest)
+            if let response = tokenHTTPResponse as? HTTPURLResponse, response.statusCode == 429 {
+                let requestedDelay = tokenRetryDelay(after: response)
+                let delay = min(requestedDelay, 300)
+                let maxRetries = requestedDelay > 300 ? 2 : 1
+                for attempt in 1...maxRetries {
+                    print("\n[*] Story backend rate limited the token request. Retrying in \(Int(delay.rounded(.up))) seconds.")
+                    Thread.sleep(forTimeInterval: delay)
+                    do {
+                        (tokenData, tokenHTTPResponse) = try session.synchronousData(from: connectRequest)
+                    } catch where attempt < maxRetries {
+                        continue
+                    }
+                    if let response = tokenHTTPResponse as? HTTPURLResponse,
+                       (200..<300).contains(response.statusCode) {
+                        break
+                    }
+                }
+            }
+            if let response = tokenHTTPResponse as? HTTPURLResponse,
+               !(200..<300).contains(response.statusCode) {
+                let reason = response.statusCode == 429 ? " (rate limited)" : ""
+                return FetchResult(items: [], failureDescription: "Backend token request failed: HTTP \(response.statusCode)\(reason)")
+            }
             let tokenResponse = try JSONDecoder().decode(ViewerSocketToken.self, from: tokenData)
             let token = tokenResponse.token
 
